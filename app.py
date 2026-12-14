@@ -287,7 +287,7 @@ if st.session_state.datasets:
 
         x_min = st.number_input(
             "X-axis minimum",
-            value=-1.0 if x_axis == "Distance (mm)" else 0.0,
+            value=-0.5 if x_axis == "Distance (mm)" else 0.0,
             step=0.5
         )
 
@@ -309,7 +309,7 @@ if st.session_state.datasets:
 
         x_max = st.number_input(
             "X-axis maximum",
-            value=default_x_max,
+            value=3.5,
             step=0.5
         )
 
