@@ -309,7 +309,7 @@ if st.session_state.datasets:
 
         x_max = st.number_input(
             "X-axis maximum",
-            value=3.5,
+            value=default_x_max+0.5,
             step=0.5
         )
 
