@@ -1,9 +1,14 @@
 import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
+import plotly.express as px
 import io
-import zipfile
 import os
+import hashlib
+
+# ==================================================
+# PAGE CONFIGURATION
+# ==================================================
 
 st.set_page_config(
     page_title="Texture Analyser Plotter",
@@ -13,13 +18,13 @@ st.set_page_config(
 st.title("Texture Analyser - Multiple Curve Plotter")
 
 st.write(
-    "Upload Texture Analyser files and overlay "
-    "Force vs Displacement or Force vs Time curves."
+    "Upload Texture Analyser measurements, overlay curves, "
+    "and highlight selected experiments."
 )
 
-# --------------------------------------------------
+# ==================================================
 # SESSION STATE
-# --------------------------------------------------
+# ==================================================
 
 if "datasets" not in st.session_state:
     st.session_state.datasets = {}
@@ -27,10 +32,16 @@ if "datasets" not in st.session_state:
 if "selected_files" not in st.session_state:
     st.session_state.selected_files = []
 
+if "highlighted_files" not in st.session_state:
+    st.session_state.highlighted_files = []
 
-# --------------------------------------------------
+if "uploader_version" not in st.session_state:
+    st.session_state.uploader_version = 0
+
+
+# ==================================================
 # DATA EXTRACTION
-# --------------------------------------------------
+# ==================================================
 
 def extract_data(file_bytes, filename):
 
@@ -93,19 +104,19 @@ def extract_data(file_bytes, filename):
                 return data
 
     raise ValueError(
-        "No Force, Distance and Time data found."
+        "No valid Force, Distance and Time table found."
     )
 
 
-# --------------------------------------------------
+# ==================================================
 # FILE UPLOAD
-# --------------------------------------------------
+# ==================================================
 
 uploaded_files = st.file_uploader(
     "Add Texture Analyser files",
     type=["xls", "xlsx"],
     accept_multiple_files=True,
-    key="file_uploader"
+    key=f"uploader_{st.session_state.uploader_version}"
 )
 
 if uploaded_files:
@@ -113,62 +124,138 @@ if uploaded_files:
     for uploaded_file in uploaded_files:
 
         filename = uploaded_file.name
+        file_bytes = uploaded_file.getvalue()
 
-        if filename not in st.session_state.datasets:
+        file_hash = hashlib.sha256(file_bytes).hexdigest()
 
-            try:
+        # Avoid importing the same file twice
+        existing_hashes = [
+            item["hash"]
+            for item in st.session_state.datasets.values()
+        ]
 
-                data = extract_data(
-                    uploaded_file.getvalue(),
-                    filename
-                )
+        if file_hash in existing_hashes:
+            continue
 
-                st.session_state.datasets[filename] = data
+        try:
 
-                st.session_state.selected_files.append(filename)
+            data = extract_data(
+                file_bytes,
+                filename
+            )
 
-            except Exception as error:
+            # Handle duplicate filenames
+            display_name = filename
+            counter = 2
 
-                st.error(
-                    f"Error reading {filename}: {error}"
-                )
+            while display_name in st.session_state.datasets:
+
+                base, ext = os.path.splitext(filename)
+
+                display_name = f"{base} ({counter}){ext}"
+
+                counter += 1
+
+            st.session_state.datasets[display_name] = {
+                "data": data,
+                "hash": file_hash
+            }
+
+            st.session_state.selected_files.append(display_name)
+
+        except Exception as error:
+
+            st.error(
+                f"Could not read {filename}: {error}"
+            )
 
 
-# --------------------------------------------------
-# DATASET MANAGEMENT
-# --------------------------------------------------
+# ==================================================
+# MAIN INTERFACE
+# ==================================================
 
 if st.session_state.datasets:
-
-    st.success(
-        f"{len(st.session_state.datasets)} files loaded."
-    )
-
-    st.subheader("Select measurements")
 
     available_files = list(
         st.session_state.datasets.keys()
     )
 
+    st.success(
+        f"{len(available_files)} measurements loaded."
+    )
+
+    # --------------------------------------------------
+    # SELECT CURVES
+    # --------------------------------------------------
+
+    st.subheader("1. Select Measurements")
+
     selected_files = st.multiselect(
         "Curves to display",
         options=available_files,
         default=[
-            f for f in st.session_state.selected_files
-            if f in available_files
-        ]
+            name
+            for name in st.session_state.selected_files
+            if name in available_files
+        ],
+        key="curve_selection"
     )
 
     st.session_state.selected_files = selected_files
 
-    col1, col2 = st.columns(2)
+    # --------------------------------------------------
+    # HIGHLIGHT CURVES
+    # --------------------------------------------------
+
+    st.subheader("2. Highlight Measurements")
+
+    enable_highlight = st.checkbox(
+        "Enable curve highlighting",
+        value=False
+    )
+
+    highlighted_files = []
+
+    if enable_highlight:
+
+        highlighted_files = st.multiselect(
+            "Select curves to highlight",
+            options=selected_files,
+            default=[
+                name
+                for name in st.session_state.highlighted_files
+                if name in selected_files
+            ]
+        )
+
+        st.session_state.highlighted_files = highlighted_files
+
+        grey_opacity = st.slider(
+            "Background curve visibility",
+            min_value=0.05,
+            max_value=0.50,
+            value=0.15,
+            step=0.05
+        )
+
+    else:
+
+        grey_opacity = 1.0
+
+    # --------------------------------------------------
+    # AXIS SETTINGS
+    # --------------------------------------------------
+
+    st.subheader("3. Plot Settings")
+
+    col1, col2, col3 = st.columns(3)
 
     with col1:
 
         x_axis = st.radio(
             "X-axis",
             ["Distance (mm)", "Time (s)"],
-            horizontal=True
+            horizontal=False
         )
 
     with col2:
@@ -178,17 +265,110 @@ if st.session_state.datasets:
             value=False
         )
 
+    with col3:
+
+        line_width = st.slider(
+            "Line thickness",
+            min_value=1.0,
+            max_value=5.0,
+            value=2.0,
+            step=0.5
+        )
+
+    # --------------------------------------------------
+    # X-AXIS LIMITS
+    # --------------------------------------------------
+
+    st.write("**X-axis range**")
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+
+        x_min = st.number_input(
+            "X-axis minimum",
+            value=-1.0 if x_axis == "Distance (mm)" else 0.0,
+            step=0.5
+        )
+
+    with col2:
+
+        x_max_values = []
+
+        for filename in selected_files:
+
+            df = st.session_state.datasets[filename]["data"]
+
+            x_max_values.append(df[x_axis].max())
+
+        default_x_max = (
+            float(max(x_max_values))
+            if x_max_values
+            else 5.0
+        )
+
+        x_max = st.number_input(
+            "X-axis maximum",
+            value=default_x_max,
+            step=0.5
+        )
+
     # --------------------------------------------------
     # PLOT
     # --------------------------------------------------
 
-    st.subheader("Overlay Plot")
+    st.subheader("4. Overlay Plot")
 
     fig = go.Figure()
 
+    colors = px.colors.qualitative.Dark24
+
+    color_map = {
+        name: colors[i % len(colors)]
+        for i, name in enumerate(available_files)
+    }
+
+    # Draw grey background curves first
+    if enable_highlight and highlighted_files:
+
+        for filename in selected_files:
+
+            if filename in highlighted_files:
+                continue
+
+            df = st.session_state.datasets[filename]["data"]
+
+            fig.add_trace(
+                go.Scatter(
+                    x=df[x_axis],
+                    y=df["Force (N)"],
+                    mode="lines",
+                    name=filename,
+                    line=dict(
+                        color="rgba(140,140,140,1)",
+                        width=1.2
+                    ),
+                    opacity=grey_opacity,
+                    hovertemplate=(
+                        f"{filename}<br>"
+                        "%{x:.3f}<br>"
+                        "Force: %{y:.3f} N"
+                        "<extra></extra>"
+                    )
+                )
+            )
+
+    # Draw colored curves
     for filename in selected_files:
 
-        df = st.session_state.datasets[filename]
+        if (
+            enable_highlight
+            and highlighted_files
+            and filename not in highlighted_files
+        ):
+            continue
+
+        df = st.session_state.datasets[filename]["data"]
 
         fig.add_trace(
             go.Scatter(
@@ -200,7 +380,21 @@ if st.session_state.datasets:
                     else "lines"
                 ),
                 name=filename,
-                line=dict(width=2)
+                line=dict(
+                    color=color_map[filename],
+                    width=(
+                        line_width + 1
+                        if enable_highlight and highlighted_files
+                        else line_width
+                    )
+                ),
+                marker=dict(size=3),
+                hovertemplate=(
+                    f"{filename}<br>"
+                    "%{x:.3f}<br>"
+                    "Force: %{y:.3f} N"
+                    "<extra></extra>"
+                )
             )
         )
 
@@ -220,13 +414,31 @@ if st.session_state.datasets:
         )
     )
 
+    # Apply axis limits
+    if x_max > x_min:
+
+        fig.update_xaxes(
+            range=[x_min, x_max],
+            autorange=False
+        )
+
+    else:
+
+        st.warning(
+            "X-axis maximum must be greater than minimum."
+        )
+
+    fig.update_yaxes(
+        rangemode="tozero"
+    )
+
     st.plotly_chart(
         fig,
         use_container_width=True
     )
 
     # --------------------------------------------------
-    # DOWNLOAD GRAPH
+    # DOWNLOAD PLOT
     # --------------------------------------------------
 
     html_data = fig.to_html(
@@ -242,16 +454,16 @@ if st.session_state.datasets:
     )
 
     # --------------------------------------------------
-    # DATA SUMMARY
+    # MEASUREMENT SUMMARY
     # --------------------------------------------------
 
-    st.subheader("Measurement Summary")
+    st.subheader("5. Measurement Summary")
 
     summary = []
 
     for filename in selected_files:
 
-        df = st.session_state.datasets[filename]
+        df = st.session_state.datasets[filename]["data"]
 
         summary.append({
             "File": filename,
@@ -270,31 +482,41 @@ if st.session_state.datasets:
             use_container_width=True
         )
 
+        csv_data = summary_df.to_csv(index=False)
+
+        st.download_button(
+            "Download Summary CSV",
+            data=csv_data,
+            file_name="TA_Measurement_Summary.csv",
+            mime="text/csv"
+        )
+
     # --------------------------------------------------
     # REMOVE FILES
     # --------------------------------------------------
 
     st.divider()
 
-    st.subheader("Manage Files")
+    st.subheader("6. Manage Files")
 
     files_to_remove = st.multiselect(
-        "Select files to remove",
-        options=available_files,
-        key="remove_files"
+        "Select measurements to remove",
+        options=available_files
     )
 
     if st.button("Remove Selected Files"):
 
         for filename in files_to_remove:
 
-            st.session_state.datasets.pop(
-                filename,
-                None
-            )
+            st.session_state.datasets.pop(filename, None)
 
             if filename in st.session_state.selected_files:
                 st.session_state.selected_files.remove(filename)
+
+            if filename in st.session_state.highlighted_files:
+                st.session_state.highlighted_files.remove(filename)
+
+        st.session_state.uploader_version += 1
 
         st.rerun()
 
@@ -302,6 +524,9 @@ if st.session_state.datasets:
 
         st.session_state.datasets = {}
         st.session_state.selected_files = []
+        st.session_state.highlighted_files = []
+
+        st.session_state.uploader_version += 1
 
         st.rerun()
 
